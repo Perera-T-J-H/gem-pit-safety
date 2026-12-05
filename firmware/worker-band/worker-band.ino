@@ -37,3 +37,36 @@ void setAlarm(bool on) {
   else    noTone(PIN_BUZZER);
 }
 
+//band setup and power-on test
+void setup() {
+  Serial.begin(115200);
+  delay(500);
+
+  pinMode(PIN_VIB, OUTPUT);
+  pinMode(PIN_BUZZER, OUTPUT);
+  pinMode(PIN_BTN, INPUT_PULLUP);   // pressed = LOW
+
+  Wire.begin(PIN_SDA, PIN_SCL);
+  dht.setup(PIN_DHT, DHTesp::DHT22);
+
+  imuOK  = imu.begin(0x68);
+  bmpOK  = bmp.begin();
+  oledOK = oled.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+
+  Serial.println(imuOK  ? "MPU6050 OK" : "MPU6050 NOT found");
+  Serial.println(bmpOK  ? "BMP180 OK"  : "BMP180 NOT found");
+  Serial.println(oledOK ? "OLED OK"    : "OLED NOT found");
+
+  if (oledOK) {
+    oled.clearDisplay();
+    oled.setTextSize(1);
+    oled.setTextColor(SSD1306_WHITE);
+  }
+
+  if (bmpOK) surfacePa = bmp.readPressure();   // surface reference = depth 0
+
+  // power-on self test: short beep and LED flash
+  setAlarm(true);
+  delay(300);
+  setAlarm(false);
+}
