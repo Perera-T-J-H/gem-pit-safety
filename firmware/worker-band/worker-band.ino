@@ -1,0 +1,30 @@
+#include <Wire.h>
+#include <Adafruit_MPU6050.h>
+#include <Adafruit_BMP085.h>    
+#include <Adafruit_SSD1306.h>
+#include <DHTesp.h>
+
+#define PIN_SDA    8
+#define PIN_SCL    9
+#define PIN_DHT    4
+#define PIN_BUZZER 5
+#define PIN_VIB    6
+#define PIN_BTN    2
+
+#define PA_PER_METRE 11.8
+#define FALL_G       2.5     // impact threshold (g)
+#define HEAT_C       38.0    // heat warning (deg C)
+#define DEPTH_MAX_M  10.0    // too-deep warning (m)
+#define HOLD_MS      3000    // keep an impact alarm on for 3 s
+
+Adafruit_MPU6050 imu;
+Adafruit_BMP085 bmp;
+Adafruit_SSD1306 oled(128, 64, &Wire, -1);
+DHTesp dht;
+
+bool imuOK = false, bmpOK = false, oledOK = false;
+float surfacePa = 0;
+float tempC = NAN, hum = NAN;
+unsigned long lastDht = 0;
+unsigned long impactUntil = 0;
+String status = "OK";
