@@ -97,3 +97,38 @@ void loop() {
       hum = d.humidity;
     }
   }
+
+//band alarm rules and serial output
+  bool sos = (digitalRead(PIN_BTN) == LOW);
+
+  // impact is brief, so latch it for HOLD_MS
+  if (!isnan(accG) && accG > FALL_G) impactUntil = millis() + HOLD_MS;
+  bool impact = millis() < impactUntil;
+
+  // rule engine (highest priority first)
+  bool alarm = true;
+  if (sos)                                    status = "SOS PRESSED";
+  else if (impact)                            status = "FALL / IMPACT";
+  else if (!isnan(tempC) && tempC > HEAT_C)   status = "HEAT WARNING";
+  else if (depth > DEPTH_MAX_M)               status = "TOO DEEP";
+  else { status = "OK"; alarm = false; }
+
+  setAlarm(alarm);
+
+  Serial.printf("[%s] acc=%.2f g  depth=%.1f m  temp=%.1f C  hum=%.0f %%\n",
+                status.c_str(), accG, depth, tempC, hum);
+
+//band OLED display
+  if (oledOK) {
+    oled.clearDisplay();
+    oled.setCursor(0, 0);
+    oled.println(status);
+    oled.print("Acc:   "); oled.print(accG, 2);  oled.println(" g");
+    oled.print("Depth: "); oled.print(depth, 1); oled.println(" m");
+    oled.print("Temp:  "); oled.print(tempC, 1); oled.println(" C");
+    oled.print("Hum:   "); oled.print(hum, 0);   oled.println(" %");
+    oled.display();
+  }
+
+  delay(200);
+}
