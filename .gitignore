@@ -7,7 +7,7 @@ service_account*.json
 
 # Dashboard
 node_modules/
-dashborad/dist/
+dashboard/dist/
 
 # Editors
 .vscode/
