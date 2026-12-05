@@ -1,3 +1,4 @@
+//define pin
 #include <Wire.h>
 #include <Adafruit_MPU6050.h>
 #include <Adafruit_BMP085.h>    
@@ -28,3 +29,11 @@ float tempC = NAN, hum = NAN;
 unsigned long lastDht = 0;
 unsigned long impactUntil = 0;
 String status = "OK";
+
+//band alarm output
+void setAlarm(bool on) {
+  digitalWrite(PIN_VIB, on ? HIGH : LOW);
+  if (on) tone(PIN_BUZZER, 2000);
+  else    noTone(PIN_BUZZER);
+}
+
