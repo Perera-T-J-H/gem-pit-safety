@@ -1,0 +1,22 @@
+{
+  "pit": {
+    "id": "PIT-01",
+    "name": "Pit 1 - Rathnapura",
+    "maxDepth": 12,
+    "warnDepth": 10,
+    "tunnels": [
+      { "depth": 4, "length": 18 },
+      { "depth": 8, "length": 14 }
+    ]
+  },
+  "workers": {
+    "B-01": { "name": "Nimal Perera",     "x": 6, "depth": 4, "temp": 31, "hum": 78, "battery": 92, "status": "OK", "reason": "", "lastSeen": 1796428800 },
+    "B-02": { "name": "Sunil Fernando",   "x": 9, "depth": 8, "temp": 33, "hum": 82, "battery": 74, "status": "OK", "reason": "", "lastSeen": 1796428800 },
+    "B-03": { "name": "Kamal Silva",      "x": 0, "depth": 6, "temp": 30, "hum": 75, "battery": 58, "status": "OK", "reason": "", "lastSeen": 1796428800 }
+  },
+  "nodes": {
+    "N-01": { "name": "Shaft node",   "depth": 3, "x": 0,  "battery": 88, "gas": { "co": 1.0, "co2": 1.0, "ch4": 1.0 }, "level": "OK", "lastSeen": 1796428800 },
+    "N-02": { "name": "Tunnel A end", "depth": 4, "x": 18, "battery": 65, "gas": { "co": 1.0, "co2": 1.0, "ch4": 1.0 }, "level": "OK", "lastSeen": 1796428800 },
+    "N-03": { "name": "Tunnel B end", "depth": 8, "x": 14, "battery": 47, "gas": { "co": 1.0, "co2": 1.0, "ch4": 1.0 }, "level": "OK", "lastSeen": 1796428800 }
+  }
+}
