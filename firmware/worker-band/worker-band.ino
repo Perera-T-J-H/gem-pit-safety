@@ -70,3 +70,30 @@ void setup() {
   delay(300);
   setAlarm(false);
 }
+
+//Read motion, depth and temperature
+void loop() {
+  float accG = NAN, pa = NAN, depth = 0;
+
+  if (imuOK) {
+    sensors_event_t a, g, t;
+    imu.getEvent(&a, &g, &t);
+    accG = sqrt(a.acceleration.x * a.acceleration.x +
+                a.acceleration.y * a.acceleration.y +
+                a.acceleration.z * a.acceleration.z) / 9.80665;
+  }
+
+  if (bmpOK) {
+    pa = bmp.readPressure();
+    depth = (pa - surfacePa) / PA_PER_METRE;
+    if (depth < 0) depth = 0;
+  }
+
+  if (millis() - lastDht > 2000) {          // DHT22: one read every 2 s
+    lastDht = millis();
+    TempAndHumidity d = dht.getTempAndHumidity();
+    if (dht.getStatus() == DHTesp::ERROR_NONE) {
+      tempC = d.temperature;
+      hum = d.humidity;
+    }
+  }
