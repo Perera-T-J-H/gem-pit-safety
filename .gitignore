@@ -1,1 +1,16 @@
+# Not commit
+secrets.h
+.env
+*.env
+service_account*.json
+*.pem
 
+# Dashboard
+node_modules/
+dashborad/dist/
+
+# Editors
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
