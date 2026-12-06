@@ -52,3 +52,47 @@ struct PitNode {
 
 bool acked = false;
 bool lastAck = false;
+
+//Add gateway helper functions
+
+// ---------- helpers ----------
+
+int effLevel(const Band& b) { return b.lost ? max(b.level, 1) : b.level; }
+
+const char* effReason(const Band& b) {
+  if (b.lost && b.level < 1) return "SIGNAL LOST";
+  return b.reason;
+}
+
+int overallLevel() {
+  int m = 0;
+  for (int i = 0; i < MAX_BANDS; i++) if (bands[i].used) m = max(m, effLevel(bands[i]));
+  if (node.used) m = max(m, node.level);
+  return m;
+}
+
+Band* findBand(const char* id) {
+  for (int i = 0; i < MAX_BANDS; i++)
+    if (bands[i].used && strcmp(bands[i].id, id) == 0) return &bands[i];
+  for (int i = 0; i < MAX_BANDS; i++)
+    if (!bands[i].used) {
+      bands[i].used = true;
+      strncpy(bands[i].id, id, 7);
+      bands[i].id[7] = 0;
+      bands[i].level = 0;
+      bands[i].reason[0] = 0;
+      bands[i].lastSeen = millis();
+      bands[i].lost = false;
+      return &bands[i];
+    }
+  return NULL;
+}
+
+bool parseStatus(const char* s, int& level, const char*& reason) {
+  if (!strcmp(s, "OK"))      { level = 0; reason = "";             return true; }
+  if (!strcmp(s, "HEAT"))    { level = 1; reason = "HEAT WARNING"; return true; }
+  if (!strcmp(s, "DEEP"))    { level = 1; reason = "TOO DEEP";     return true; }
+  if (!strcmp(s, "SOS"))     { level = 2; reason = "SOS PRESSED";  return true; }
+  if (!strcmp(s, "MANDOWN")) { level = 2; reason = "MAN DOWN";     return true; }
+  return false;
+}
