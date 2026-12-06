@@ -96,3 +96,91 @@ bool parseStatus(const char* s, int& level, const char*& reason) {
   if (!strcmp(s, "MANDOWN")) { level = 2; reason = "MAN DOWN";     return true; }
   return false;
 }
+
+//Add serial test input
+
+// ---------- serial test input ----------
+
+void printHelp() {
+  Serial.println("Type test messages in the Serial Monitor:");
+  Serial.println("  BAND B-01 SOS      (also MANDOWN, HEAT, DEEP, OK)");
+  Serial.println("  NODE N-01 0.5 0.4 2.8     (gas index: CO CO2 CH4)");
+  Serial.println("  HELP");
+}
+
+void processLine(char* line) {
+  for (char* p = line; *p; p++) *p = toupper(*p);
+  char* save;
+  char* tok[6];
+  int n = 0;
+  char* t = strtok_r(line, " \t\r\n", &save);
+  while (t && n < 6) { tok[n++] = t; t = strtok_r(NULL, " \t\r\n", &save); }
+  if (n == 0) return;
+
+  if (!strcmp(tok[0], "BAND") && n >= 3) handleBand(tok[1], tok[2]);
+  else if (!strcmp(tok[0], "NODE") && n >= 5) handleNode(tok[1], atof(tok[2]), atof(tok[3]), atof(tok[4]));
+  else if (!strcmp(tok[0], "HELP")) printHelp();
+  else Serial.println("Not understood. Type HELP.");
+}
+
+void readSerial() {
+  static char buf[64];
+  static int len = 0;
+  while (Serial.available()) {
+    char c = Serial.read();
+    if (c == '\n' || c == '\r') {
+      if (len > 0) { buf[len] = 0; processLine(buf); len = 0; }
+    } else if (len < 63) {
+      buf[len++] = c;
+    }
+  }
+}
+
+//Add gateway alarm outputs and OLED
+// ---------- outputs ----------
+
+void setOutputs(int level) {
+  unsigned long now = millis();
+  digitalWrite(PIN_GREEN,  level == 0 ? HIGH : LOW);
+  digitalWrite(PIN_YELLOW, level == 1 ? ((now / 500) % 2 == 0) : LOW);
+  if (level == 2) digitalWrite(PIN_RED, acked ? HIGH : ((now / 200) % 2 == 0));
+  else            digitalWrite(PIN_RED, LOW);
+
+  bool sound = false;
+  int freq = 0;
+  if (!acked) {
+    if (level == 1 && now % 2000 < 150)  { sound = true; freq = 1500; }
+    if (level == 2 && (now / 250) % 2 == 0) { sound = true; freq = 2500; }
+  }
+  if (sound) tone(PIN_BUZZER, freq);
+  else       noTone(PIN_BUZZER);
+}
+
+void drawOled(int overall) {
+  if (!oledOK) return;
+  oled.clearDisplay();
+  oled.setCursor(0, 0);
+  oled.print("GATEWAY: "); oled.println(LEVEL_NAME[overall]);
+  for (int i = 0; i < MAX_BANDS; i++) {
+    if (bands[i].used) {
+      oled.print(bands[i].id); oled.print(" ");
+      oled.println(effLevel(bands[i]) == 0 ? "OK" : effReason(bands[i]));
+    } else {
+      oled.println("-");
+    }
+  }
+  if (node.used) {
+    const char* g = "CO";
+    float w = node.co;
+    if (node.co2 > w) { w = node.co2; g = "CO2"; }
+    if (node.ch4 > w) { w = node.ch4; g = "CH4"; }
+    oled.print(node.id); oled.print(" ");
+    if (node.level == 0) oled.println("gas OK");
+    else { oled.print(g); oled.print(" "); oled.println(w, 1); }
+  } else {
+    oled.println("-");
+  }
+  if (acked) oled.println("ACK: silenced");
+  else if (overall > 0) oled.println("PRESS ACK BUTTON");
+  oled.display();
+}
