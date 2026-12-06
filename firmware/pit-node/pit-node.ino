@@ -50,3 +50,40 @@ unsigned long lastDht = 0, sosUntil = 0;
 float idxNow[N];                 // latest gas index per channel
 
 const char* LEVEL_NAME[] = { "OK", "WARNING", "DANGER" };
+
+//Add gas reading and level functions
+
+// average of 8 ADC reads, divided by the baseline
+float readIndex(int pin) {
+  long sum = 0;
+  for (int i = 0; i < 8; i++) {
+    sum += analogRead(pin);
+    delayMicroseconds(200);
+  }
+  return (sum / 8.0) / BASE_COUNTS;
+}
+
+int levelOf(float idx) {
+  if (idx >= DANGER_IDX) return 2;
+  if (idx >= WARN_IDX)   return 1;
+  return 0;
+}
+
+void setOutputs(int level) {
+  unsigned long now = millis();
+  if (level == 0) {                                   // safe: green on, quiet
+    digitalWrite(PIN_GREEN, HIGH);
+    digitalWrite(PIN_RED, LOW);
+    noTone(PIN_BUZZER);
+  } else if (level == 1) {                            // warning: slow red blink, short beep each second
+    digitalWrite(PIN_GREEN, LOW);
+    digitalWrite(PIN_RED, (now / 500) % 2 == 0);
+    if (now % 1000 < 150) tone(PIN_BUZZER, 1500);
+    else noTone(PIN_BUZZER);
+  } else {                                            // danger / SOS: fast red blink, pulsing loud beep
+    digitalWrite(PIN_GREEN, LOW);
+    digitalWrite(PIN_RED, (now / 150) % 2 == 0);
+    if ((now / 250) % 2 == 0) tone(PIN_BUZZER, 2500);
+    else noTone(PIN_BUZZER);
+  }
+}
