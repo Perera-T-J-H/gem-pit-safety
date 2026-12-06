@@ -184,3 +184,68 @@ void drawOled(int overall) {
   else if (overall > 0) oled.println("PRESS ACK BUTTON");
   oled.display();
 }
+
+//Add gateway setup and main loop
+
+// ---------- setup / loop ----------
+
+void setup() {
+  Serial.begin(115200);
+  delay(500);
+
+  pinMode(PIN_BUZZER, OUTPUT);
+  pinMode(PIN_GREEN, OUTPUT);
+  pinMode(PIN_YELLOW, OUTPUT);
+  pinMode(PIN_RED, OUTPUT);
+  pinMode(PIN_ACK, INPUT_PULLUP);       // pressed = LOW
+
+  Wire.begin(PIN_SDA, PIN_SCL);
+  oledOK = oled.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  Serial.println(oledOK ? "OLED OK" : "OLED NOT found");
+  if (oledOK) {
+    oled.clearDisplay();
+    oled.setTextSize(1);
+    oled.setTextColor(SSD1306_WHITE);
+  }
+
+  // power-on self test
+  digitalWrite(PIN_GREEN, HIGH);
+  digitalWrite(PIN_YELLOW, HIGH);
+  digitalWrite(PIN_RED, HIGH);
+  tone(PIN_BUZZER, 2000);
+  delay(300);
+  noTone(PIN_BUZZER);
+
+  printHelp();
+}
+
+void loop() {
+  readSerial();
+
+  // signal-lost check
+  for (int i = 0; i < MAX_BANDS; i++) {
+    if (bands[i].used && !bands[i].lost && millis() - bands[i].lastSeen > LOST_MS) {
+      bands[i].lost = true;
+      acked = false;
+      Serial.printf("EVENT %s: SIGNAL LOST\n", bands[i].id);
+      forwardToServer(String("{\"type\":\"band\",\"id\":\"") + bands[i].id +
+                      "\",\"status\":\"LOST\",\"reason\":\"SIGNAL LOST\"}");
+    }
+  }
+
+  int overall = overallLevel();
+
+  // acknowledge button (act on the press, not while held)
+  bool ack = (digitalRead(PIN_ACK) == LOW);
+  if (ack && !lastAck && overall > 0) {
+    acked = true;
+    Serial.println("Alarm acknowledged by supervisor");
+  }
+  lastAck = ack;
+  if (overall == 0) acked = false;
+
+  setOutputs(overall);
+  drawOled(overall);
+
+  delay(50);
+}
