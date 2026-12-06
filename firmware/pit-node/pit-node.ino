@@ -1,4 +1,4 @@
-// Pit node - v3 (classic ESP32 DevKit, Wokwi)
+// Pit node
 // 3 potentiometers stand in for gas sensors: CO, CO2, CH4
 // + SSD1306 OLED + DHT22 + buzzer + red/green LED + SOS push button
 // v3: adds (1) early warning from rate of rise  -> slide 6
