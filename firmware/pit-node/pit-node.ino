@@ -87,3 +87,163 @@ void setOutputs(int level) {
     else noTone(PIN_BUZZER);
   }
 }
+
+//Add pit node setup and main loop
+
+void setup() {
+  Serial.begin(115200);
+  delay(500);
+
+  pinMode(PIN_RED, OUTPUT);
+  pinMode(PIN_GREEN, OUTPUT);
+  pinMode(PIN_BUZZER, OUTPUT);
+  pinMode(PIN_SOS, INPUT_PULLUP);
+  analogSetAttenuation(ADC_11db);                     // read the full 0-3.3 V range
+
+  Wire.begin(PIN_SDA, PIN_SCL);
+  dht.setup(PIN_DHT, DHTesp::DHT22);
+
+  oledOK = oled.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  Serial.println(oledOK ? "OLED OK" : "OLED NOT found");
+  if (oledOK) {
+    oled.clearDisplay();
+    oled.setTextSize(1);
+    oled.setTextColor(SSD1306_WHITE);
+  }
+
+  // power-on self test
+  digitalWrite(PIN_RED, HIGH);
+  digitalWrite(PIN_GREEN, HIGH);
+  tone(PIN_BUZZER, 2000);
+  delay(300);
+  noTone(PIN_BUZZER);
+}
+
+void loop() {
+  // 1. read the gas channels
+  float maxIdx = 0;
+  int worstLevel = 0;
+  int lvl[N];
+  for (int i = 0; i < N; i++) {
+    idxNow[i] = readIndex(GAS_PIN[i]);
+    lvl[i] = levelOf(idxNow[i]);
+    if (lvl[i] > worstLevel) worstLevel = lvl[i];
+    if (idxNow[i] > maxIdx) maxIdx = idxNow[i];
+  }
+
+  // 2. temperature and humidity (DHT22: one read every 2 s)
+  if (millis() - lastDht > 2000) {
+    lastDht = millis();
+    TempAndHumidity d = dht.getTempAndHumidity();
+    if (dht.getStatus() == DHTesp::ERROR_NONE) {
+      tempC = d.temperature;
+      hum = d.humidity;
+    } else {
+      Serial.print("DHT error: ");
+      Serial.println(dht.getStatusString());
+    }
+  }
+
+  // 3. SOS button (stays active for SOS_HOLD_MS so it is easy to screenshot)
+  if (digitalRead(PIN_SOS) == LOW) sosUntil = millis() + SOS_HOLD_MS;
+  bool sos = millis() < sosUntil;
+
+  setOutputs(sos ? 2 : worstLevel);
+
+  // 5. OLED
+  if (oledOK) {
+    oled.clearDisplay();
+    oled.setCursor(0, 0);
+    oled.print("PIT NODE: "); oled.println(LEVEL_NAME[worstLevel]);
+    for (int i = 0; i < N; i++) {
+      oled.print(GAS_NAME[i]); oled.print(" idx: "); oled.print(idxNow[i], 2);
+      oled.print(" "); oled.println(LEVEL_NAME[lvl[i]]);
+    }
+    oled.print("Temp: "); oled.print(tempC, 1); oled.println(" C");
+    oled.print("Hum:  "); oled.print(hum, 0);   oled.println(" %");
+    if (sos) oled.println("SOS PRESSED");
+    oled.display();
+  }
+
+  delay(100);
+}
+
+//Add pit node setup and main loop
+
+void setup() {
+  Serial.begin(115200);
+  delay(500);
+
+  pinMode(PIN_RED, OUTPUT);
+  pinMode(PIN_GREEN, OUTPUT);
+  pinMode(PIN_BUZZER, OUTPUT);
+  pinMode(PIN_SOS, INPUT_PULLUP);
+  analogSetAttenuation(ADC_11db);                     // read the full 0-3.3 V range
+
+  Wire.begin(PIN_SDA, PIN_SCL);
+  dht.setup(PIN_DHT, DHTesp::DHT22);
+
+  oledOK = oled.begin(SSD1306_SWITCHCAPVCC, 0x3C);
+  Serial.println(oledOK ? "OLED OK" : "OLED NOT found");
+  if (oledOK) {
+    oled.clearDisplay();
+    oled.setTextSize(1);
+    oled.setTextColor(SSD1306_WHITE);
+  }
+
+  // power-on self test
+  digitalWrite(PIN_RED, HIGH);
+  digitalWrite(PIN_GREEN, HIGH);
+  tone(PIN_BUZZER, 2000);
+  delay(300);
+  noTone(PIN_BUZZER);
+}
+
+void loop() {
+  // 1. read the gas channels
+  float maxIdx = 0;
+  int worstLevel = 0;
+  int lvl[N];
+  for (int i = 0; i < N; i++) {
+    idxNow[i] = readIndex(GAS_PIN[i]);
+    lvl[i] = levelOf(idxNow[i]);
+    if (lvl[i] > worstLevel) worstLevel = lvl[i];
+    if (idxNow[i] > maxIdx) maxIdx = idxNow[i];
+  }
+
+  // 2. temperature and humidity (DHT22: one read every 2 s)
+  if (millis() - lastDht > 2000) {
+    lastDht = millis();
+    TempAndHumidity d = dht.getTempAndHumidity();
+    if (dht.getStatus() == DHTesp::ERROR_NONE) {
+      tempC = d.temperature;
+      hum = d.humidity;
+    } else {
+      Serial.print("DHT error: ");
+      Serial.println(dht.getStatusString());
+    }
+  }
+
+  // 3. SOS button (stays active for SOS_HOLD_MS so it is easy to screenshot)
+  if (digitalRead(PIN_SOS) == LOW) sosUntil = millis() + SOS_HOLD_MS;
+  bool sos = millis() < sosUntil;
+
+  setOutputs(sos ? 2 : worstLevel);
+
+  // 5. OLED
+  if (oledOK) {
+    oled.clearDisplay();
+    oled.setCursor(0, 0);
+    oled.print("PIT NODE: "); oled.println(LEVEL_NAME[worstLevel]);
+    for (int i = 0; i < N; i++) {
+      oled.print(GAS_NAME[i]); oled.print(" idx: "); oled.print(idxNow[i], 2);
+      oled.print(" "); oled.println(LEVEL_NAME[lvl[i]]);
+    }
+    oled.print("Temp: "); oled.print(tempC, 1); oled.println(" C");
+    oled.print("Hum:  "); oled.print(hum, 0);   oled.println(" %");
+    if (sos) oled.println("SOS PRESSED");
+    oled.display();
+  }
+
+  delay(100);
+}
