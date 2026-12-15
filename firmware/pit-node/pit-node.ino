@@ -1,249 +1,337 @@
-// Pit node
-// 3 potentiometers stand in for gas sensors: CO, CO2, CH4
-// + SSD1306 OLED + DHT22 + buzzer + red/green LED + SOS push button
-// v3: adds (1) early warning from rate of rise  -> slide 6
-//          (2) combined risk score               -> slide 7
-//     No MPU6050: impact / still-after-impact / depth are NOT in this version.
-//
-// Pins: CO pot=34 | CO2 pot=35 | CH4 pot=32 | OLED SDA=21 SCL=22
-//       DHT22=13 | buzzer=25 | red LED=26 | green LED=27
-//       SOS button=14 (other leg to GND, uses the internal pull-up)
-
+// PIT NODE - classic ESP32 (Board: ESP32 Dev Module)
+// 4 MQ sensors + DHT22 + 3 LEDs + buzzer + I2C LCD 16x2, sends data by ESP-NOW broadcast
+// MQ AO -> 10k -> junction -> 10k -> GND, junction to the GPIO
+// MQ-135 -> 34, MQ-4 -> 35, MQ-7 -> 32, MQ-2 -> 33 (all ADC1 pins)
+// DHT22 -> 4 | GREEN 5 | YELLOW 18 | RED 19 | BUZZER 23 | LCD SDA 21, SCL 22
+#include <esp_system.h>
 #include <Wire.h>
-#include <Adafruit_SSD1306.h>
-#include <DHTesp.h>
+#include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#include <LiquidCrystal_I2C.h>
+#include <DHT.h>
 
-#define PIN_CO     34
-#define PIN_CO2    35
-#define PIN_CH4    32
-#define PIN_SDA    21
-#define PIN_SCL    22
-#define PIN_DHT    13      
-#define PIN_BUZZER 25
-#define PIN_RED    26
-#define PIN_GREEN  27
-#define PIN_SOS    14
+// ESP-NOW channel — MUST match the surface node's Wi-Fi channel
+#define WIFI_CHANNEL 1
 
-// ---------- gas index ----------
-// Gas index = reading / clean-air baseline.
-// BASE_COUNTS = ADC reading (0-4095) that counts as "clean air".
-// A pot at about 10% (400 counts) gives index 1.00. A pot fully left gives 0.00.
-// Warning at 1.5 x baseline = 600 counts, danger at 2.5 x = 1000 counts.
-#define BASE_COUNTS 400.0
-#define WARN_IDX    1.5
-#define DANGER_IDX  2.5
+// ---------- pins ----------
+#define DHT_PIN      4
+#define GREEN_PIN    5
+#define YELLOW_PIN   18
+#define RED_PIN      19
+#define BUZZER_PIN   23
+#define SDA_PIN      21
+#define SCL_PIN      22
 
-// ---------- SOS button ----------
-#define SOS_HOLD_MS  10000   // SOS stays active for 10 s after the button is pressed
+// ---------- settings ----------
+#define DHT_TYPE        DHT22
+#define DHT_EVERY_MS    2000
+#define LCD_ADDR        0x27     // try 0x3F if the screen stays blank
+#define BUZZER_ENABLED  true     // set false to mute
 
-const int N = 3;
-const int   GAS_PIN[N]  = { PIN_CO, PIN_CO2, PIN_CH4 };
-const char* GAS_NAME[N] = { "CO", "CO2", "CH4" };
+#define WARMUP_S     300         // 5 min. Use 20 while testing the radio link, then back to 300
+#define LOOP_MS      200
+#define PRINT_EVERY  3
+#define ATTACK       0.6
+#define RELEASE      0.08
+#define RISE_FLAG    0.15
 
-Adafruit_SSD1306 oled(128, 64, &Wire, -1);
-DHTesp dht;
+// alert levels, higher = worse
+#define LV_OK      0
+#define LV_RISING  1
+#define LV_FAULT   2
+#define LV_WARNING 3
+#define LV_DANGER  4
+#define LV_WARMUP  255           // sent while warming up (surface shows yellow)
 
-bool oledOK = false;
-float tempC = NAN, hum = NAN;
-unsigned long lastDht = 0, sosUntil = 0;
+// ---------- ESP-NOW ----------
+uint8_t BCAST[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+typedef struct __attribute__((packed)) {
+  uint8_t type;      // 1 = gas
+  uint8_t level;
+  float idx[4];      // MQ135, MQ4, MQ7, MQ2
+  float temp, hum;
+} GasPacket;
+unsigned long lastSend = 0;
+unsigned long sendOk = 0, sendFail = 0;
+bool nowOK = false;
 
-float idxNow[N];                 // latest gas index per channel
+DHT dht(DHT_PIN, DHT_TYPE);
+LiquidCrystal_I2C lcd(LCD_ADDR, 16, 2);
+float temperature = NAN, humidity = NAN;
+unsigned long lastDht = 0;
 
-const char* LEVEL_NAME[] = { "OK", "WARNING", "DANGER" };
+struct Sensor {
+  const char* name;
+  const char* shortName;
+  int   pin;
+  float warnIdx;
+  float dangerIdx;
+  float baseline;
+  float smooth;
+  float hist[5];
+  int   hPos;
+  float raw;
+  float idx;
+  int   level;
+  const char* status;
+};
 
-//Add gas reading and level functions
+Sensor sensors[4] = {
+  {"MQ135", "135", 34, 1.5, 2.5},
+  {"MQ4",   "4",   35, 1.5, 2.5},
+  {"MQ7",   "7",   32, 1.5, 2.5},
+  {"MQ2",   "2",   33, 1.5, 2.5},
+};
+const int N = 4;
 
-// average of 8 ADC reads, divided by the baseline
-float readIndex(int pin) {
-  long sum = 0;
-  for (int i = 0; i < 8; i++) {
-    sum += analogRead(pin);
-    delayMicroseconds(200);
+// ---------- ESP-NOW helpers ----------
+void initNow() {
+  WiFi.mode(WIFI_STA);
+  delay(100);
+
+  // Force the radio to the same channel as the surface node
+  esp_wifi_set_channel(WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE);
+
+  Serial.printf("Pit node MAC: %s  channel=%d\n", WiFi.macAddress().c_str(), WIFI_CHANNEL);
+
+  if (esp_now_init() != ESP_OK) {
+    Serial.println("ESP-NOW init FAILED");
+    return;
   }
-  return (sum / 8.0) / BASE_COUNTS;
+  esp_now_peer_info_t p = {};
+  memcpy(p.peer_addr, BCAST, 6);
+  p.channel = 0;   // use current channel (WIFI_CHANNEL)
+  p.encrypt = false;
+  if (esp_now_add_peer(&p) != ESP_OK) {
+    Serial.println("ESP-NOW add peer FAILED");
+    return;
+  }
+  nowOK = true;
+  Serial.println("ESP-NOW ready (broadcast)");
 }
 
-int levelOf(float idx) {
-  if (idx >= DANGER_IDX) return 2;
-  if (idx >= WARN_IDX)   return 1;
-  return 0;
+void sendGas(uint8_t level) {
+  if (!nowOK) return;
+  GasPacket g = {};
+  g.type = 1;
+  g.level = level;
+  for (int i = 0; i < N; i++) g.idx[i] = sensors[i].idx;
+  g.temp = temperature;
+  g.hum = humidity;
+  esp_err_t r = esp_now_send(BCAST, (uint8_t*)&g, sizeof(g));
+  if (r == ESP_OK) sendOk++; else sendFail++;
+  if (r != ESP_OK || sendOk % 10 == 1)
+    Serial.printf("[ESP-NOW] send %s  (ok=%lu fail=%lu)\n", r == ESP_OK ? "OK" : "FAIL", sendOk, sendFail);
 }
+
+// ---------- helpers ----------
+float readRaw(int pin) {                 // median of 15 reads
+  int v[15];
+  for (int i = 0; i < 15; i++) { v[i] = analogRead(pin); delayMicroseconds(300); }
+  for (int i = 1; i < 15; i++) {
+    int k = v[i], j = i - 1;
+    while (j >= 0 && v[j] > k) { v[j + 1] = v[j]; j--; }
+    v[j + 1] = k;
+  }
+  return v[7];
+}
+
+void updateDht() {
+  if (millis() - lastDht < DHT_EVERY_MS) return;
+  lastDht = millis();
+  float t = dht.readTemperature();
+  float h = dht.readHumidity();
+  if (!isnan(t)) temperature = t;
+  if (!isnan(h)) humidity = h;
+}
+
+void lcdLine(int row, const char* text) {
+  char buf[17];
+  snprintf(buf, sizeof(buf), "%-16s", text);
+  lcd.setCursor(0, row);
+  lcd.print(buf);
+}
+
+void buzzer(bool on) { digitalWrite(BUZZER_PIN, (on && BUZZER_ENABLED) ? HIGH : LOW); }
 
 void setOutputs(int level) {
-  unsigned long now = millis();
-  if (level == 0) {                                   // safe: green on, quiet
-    digitalWrite(PIN_GREEN, HIGH);
-    digitalWrite(PIN_RED, LOW);
-    noTone(PIN_BUZZER);
-  } else if (level == 1) {                            // warning: slow red blink, short beep each second
-    digitalWrite(PIN_GREEN, LOW);
-    digitalWrite(PIN_RED, (now / 500) % 2 == 0);
-    if (now % 1000 < 150) tone(PIN_BUZZER, 1500);
-    else noTone(PIN_BUZZER);
-  } else {                                            // danger / SOS: fast red blink, pulsing loud beep
-    digitalWrite(PIN_GREEN, LOW);
-    digitalWrite(PIN_RED, (now / 150) % 2 == 0);
-    if ((now / 250) % 2 == 0) tone(PIN_BUZZER, 2500);
-    else noTone(PIN_BUZZER);
+  bool g = false, y = false, r = false, b = false;
+  unsigned long t = millis();
+  switch (level) {
+    case LV_DANGER:  r = true;              b = ((t / 150) % 2 == 0); break;
+    case LV_WARNING: y = true;              b = ((t % 1000) < 150);   break;
+    case LV_FAULT:   r = ((t / 500) % 2 == 0);                        break;
+    case LV_RISING:  y = ((t / 300) % 2 == 0);                        break;
+    default:         g = true;                                        break;
   }
+  digitalWrite(GREEN_PIN,  g);
+  digitalWrite(YELLOW_PIN, y);
+  digitalWrite(RED_PIN,    r);
+  buzzer(b);
 }
 
-//Add pit node setup and main loop
+void updateSensor(Sensor &s) {
+  s.raw = readRaw(s.pin);
 
+  float a = (s.raw > s.smooth) ? ATTACK : RELEASE;
+  s.smooth += (s.raw - s.smooth) * a;
+
+  s.idx = s.smooth / s.baseline;
+  if (s.idx < 1.10) s.baseline += (s.smooth - s.baseline) * 0.003;
+  s.idx = s.smooth / s.baseline;
+
+  float old = s.hist[s.hPos];
+  s.hist[s.hPos] = s.smooth;
+  s.hPos = (s.hPos + 1) % 5;
+  bool rising = (s.smooth - old) / s.baseline > RISE_FLAG;
+
+  if (s.raw <= 5)                { s.status = "FAULT(0)";   s.level = LV_FAULT;   }
+  else if (s.raw >= 4090)        { s.status = "FAULT(max)"; s.level = LV_FAULT;   }
+  else if (s.idx >= s.dangerIdx) { s.status = "DANGER";     s.level = LV_DANGER;  }
+  else if (s.idx >= s.warnIdx)   { s.status = "WARNING";    s.level = LV_WARNING; }
+  else if (rising)               { s.status = "RISING";     s.level = LV_RISING;  }
+  else                           { s.status = "ok";         s.level = LV_OK;      }
+}
+
+void updateLcd(int level, Sensor* worst) {
+  static unsigned long lastLcd = 0;
+  if (millis() - lastLcd < 500) return;
+  lastLcd = millis();
+
+  char l1[24], l2[24];
+  if (level == LV_DANGER || level == LV_WARNING) {
+    snprintf(l1, sizeof(l1), "%s", level == LV_DANGER ? "!! DANGER !!" : "WARNING");
+    snprintf(l2, sizeof(l2), "%s idx %.2f", worst->name, worst->idx);
+  } else if (level == LV_FAULT) {
+    snprintf(l1, sizeof(l1), "SENSOR FAULT");
+    snprintf(l2, sizeof(l2), "%s check wire", worst->name);
+  } else if ((millis() / 3000) % 2 == 0) {
+    if (isnan(temperature)) snprintf(l1, sizeof(l1), "DHT: no data");
+    else snprintf(l1, sizeof(l1), "T:%.1fC H:%.0f%%", temperature, humidity);
+    if (level == LV_RISING) snprintf(l2, sizeof(l2), "Rising: %s", worst->name);
+    else snprintf(l2, sizeof(l2), "Air OK");
+  } else {
+    snprintf(l1, sizeof(l1), "%s:%.2f %s:%.2f",
+             sensors[0].shortName, sensors[0].idx, sensors[1].shortName, sensors[1].idx);
+    snprintf(l2, sizeof(l2), "%s:%.2f %s:%.2f",
+             sensors[2].shortName, sensors[2].idx, sensors[3].shortName, sensors[3].idx);
+  }
+  lcdLine(0, l1);
+  lcdLine(1, l2);
+}
+
+// ---------- setup ----------
 void setup() {
   Serial.begin(115200);
   delay(500);
 
-  pinMode(PIN_RED, OUTPUT);
-  pinMode(PIN_GREEN, OUTPUT);
-  pinMode(PIN_BUZZER, OUTPUT);
-  pinMode(PIN_SOS, INPUT_PULLUP);
-  analogSetAttenuation(ADC_11db);                     // read the full 0-3.3 V range
+  pinMode(GREEN_PIN, OUTPUT);
+  pinMode(YELLOW_PIN, OUTPUT);
+  pinMode(RED_PIN, OUTPUT);
+  pinMode(BUZZER_PIN, OUTPUT);
 
-  Wire.begin(PIN_SDA, PIN_SCL);
-  dht.setup(PIN_DHT, DHTesp::DHT22);
+  Wire.begin(SDA_PIN, SCL_PIN);
+  lcd.init();
+  lcd.backlight();
+  lcdLine(0, "Gas monitor");
+  lcdLine(1, "Starting...");
 
-  oledOK = oled.begin(SSD1306_SWITCHCAPVCC, 0x3C);
-  Serial.println(oledOK ? "OLED OK" : "OLED NOT found");
-  if (oledOK) {
-    oled.clearDisplay();
-    oled.setTextSize(1);
-    oled.setTextColor(SSD1306_WHITE);
-  }
-
-  // power-on self test
-  digitalWrite(PIN_RED, HIGH);
-  digitalWrite(PIN_GREEN, HIGH);
-  tone(PIN_BUZZER, 2000);
-  delay(300);
-  noTone(PIN_BUZZER);
-}
-
-void loop() {
-  // 1. read the gas channels
-  float maxIdx = 0;
-  int worstLevel = 0;
-  int lvl[N];
-  for (int i = 0; i < N; i++) {
-    idxNow[i] = readIndex(GAS_PIN[i]);
-    lvl[i] = levelOf(idxNow[i]);
-    if (lvl[i] > worstLevel) worstLevel = lvl[i];
-    if (idxNow[i] > maxIdx) maxIdx = idxNow[i];
-  }
-
-  // 2. temperature and humidity (DHT22: one read every 2 s)
-  if (millis() - lastDht > 2000) {
-    lastDht = millis();
-    TempAndHumidity d = dht.getTempAndHumidity();
-    if (dht.getStatus() == DHTesp::ERROR_NONE) {
-      tempC = d.temperature;
-      hum = d.humidity;
-    } else {
-      Serial.print("DHT error: ");
-      Serial.println(dht.getStatusString());
-    }
-  }
-
-  // 3. SOS button (stays active for SOS_HOLD_MS so it is easy to screenshot)
-  if (digitalRead(PIN_SOS) == LOW) sosUntil = millis() + SOS_HOLD_MS;
-  bool sos = millis() < sosUntil;
-
-  setOutputs(sos ? 2 : worstLevel);
-
-  // 5. OLED
-  if (oledOK) {
-    oled.clearDisplay();
-    oled.setCursor(0, 0);
-    oled.print("PIT NODE: "); oled.println(LEVEL_NAME[worstLevel]);
-    for (int i = 0; i < N; i++) {
-      oled.print(GAS_NAME[i]); oled.print(" idx: "); oled.print(idxNow[i], 2);
-      oled.print(" "); oled.println(LEVEL_NAME[lvl[i]]);
-    }
-    oled.print("Temp: "); oled.print(tempC, 1); oled.println(" C");
-    oled.print("Hum:  "); oled.print(hum, 0);   oled.println(" %");
-    if (sos) oled.println("SOS PRESSED");
-    oled.display();
-  }
-
-  delay(100);
-}
-
-//Add pit node setup and main loop
-
-void setup() {
-  Serial.begin(115200);
+  // output self-test: all LEDs on and one short beep
+  digitalWrite(GREEN_PIN, HIGH); digitalWrite(YELLOW_PIN, HIGH); digitalWrite(RED_PIN, HIGH);
+  buzzer(true); delay(200); buzzer(false);
   delay(500);
+  digitalWrite(GREEN_PIN, LOW); digitalWrite(YELLOW_PIN, LOW); digitalWrite(RED_PIN, LOW);
 
-  pinMode(PIN_RED, OUTPUT);
-  pinMode(PIN_GREEN, OUTPUT);
-  pinMode(PIN_BUZZER, OUTPUT);
-  pinMode(PIN_SOS, INPUT_PULLUP);
-  analogSetAttenuation(ADC_11db);                     // read the full 0-3.3 V range
+  analogReadResolution(12);
+  for (int i = 0; i < N; i++) analogSetPinAttenuation(sensors[i].pin, ADC_11db);
+  dht.begin();
 
-  Wire.begin(PIN_SDA, PIN_SCL);
-  dht.setup(PIN_DHT, DHTesp::DHT22);
+  Serial.printf("\nBOOT reset reason = %d (1 = power-on, 9 = brownout, 4 = crash)\n",
+                (int)esp_reset_reason());
+  initNow();
+  Serial.println("Keep all sensors in clean air during warm-up.");
 
-  oledOK = oled.begin(SSD1306_SWITCHCAPVCC, 0x3C);
-  Serial.println(oledOK ? "OLED OK" : "OLED NOT found");
-  if (oledOK) {
-    oled.clearDisplay();
-    oled.setTextSize(1);
-    oled.setTextColor(SSD1306_WHITE);
+  for (int i = 0; i < N; i++) sensors[i].smooth = readRaw(sensors[i].pin);
+
+  for (int sec = WARMUP_S; sec > 0; sec--) {
+    for (int i = 0; i < N; i++)
+      sensors[i].smooth += (readRaw(sensors[i].pin) - sensors[i].smooth) * 0.2;
+    updateDht();
+
+    digitalWrite(YELLOW_PIN, sec % 2);
+    char l1[24], l2[24];
+    snprintf(l1, sizeof(l1), "Warm-up %3d s", sec);
+    if (isnan(temperature)) snprintf(l2, sizeof(l2), "Keep clean air");
+    else snprintf(l2, sizeof(l2), "T:%.1fC H:%.0f%%", temperature, humidity);
+    lcdLine(0, l1);
+    lcdLine(1, l2);
+
+    sendGas(LV_WARMUP);                           // link is alive during warm-up
+
+    if (sec % 10 == 0) {
+      Serial.printf("WARMUP %3d s", sec);
+      for (int i = 0; i < N; i++) Serial.printf(" | %s=%.0f", sensors[i].name, sensors[i].smooth);
+      Serial.printf(" | T=%.1fC H=%.0f%%\n", temperature, humidity);
+    }
+    delay(1000);
   }
+  digitalWrite(YELLOW_PIN, LOW);
 
-  // power-on self test
-  digitalWrite(PIN_RED, HIGH);
-  digitalWrite(PIN_GREEN, HIGH);
-  tone(PIN_BUZZER, 2000);
-  delay(300);
-  noTone(PIN_BUZZER);
+  for (int i = 0; i < N; i++) {
+    Sensor &s = sensors[i];
+    s.baseline = max(s.smooth, 1.0f);
+    for (int k = 0; k < 5; k++) s.hist[k] = s.smooth;
+    s.hPos = 0;
+    s.idx = 1.0;
+    Serial.printf("%s baseline set: %.0f counts%s\n", s.name, s.baseline,
+                  s.baseline < 30 ? "  <-- NO SIGNAL, check wiring" :
+                  s.baseline > 4000 ? "  <-- SATURATED, check divider" : "");
+  }
+  if (isnan(temperature)) Serial.println("DHT22: no reading yet, check wiring and the 10k pull-up.");
+  lcd.clear();
 }
 
+// ---------- loop ----------
+unsigned long lastSense = 0;
+int printCnt = 0;
+int overall = LV_OK;
+Sensor* worst = &sensors[0];
+
 void loop() {
-  // 1. read the gas channels
-  float maxIdx = 0;
-  int worstLevel = 0;
-  int lvl[N];
-  for (int i = 0; i < N; i++) {
-    idxNow[i] = readIndex(GAS_PIN[i]);
-    lvl[i] = levelOf(idxNow[i]);
-    if (lvl[i] > worstLevel) worstLevel = lvl[i];
-    if (idxNow[i] > maxIdx) maxIdx = idxNow[i];
-  }
+  updateDht();
 
-  // 2. temperature and humidity (DHT22: one read every 2 s)
-  if (millis() - lastDht > 2000) {
-    lastDht = millis();
-    TempAndHumidity d = dht.getTempAndHumidity();
-    if (dht.getStatus() == DHTesp::ERROR_NONE) {
-      tempC = d.temperature;
-      hum = d.humidity;
-    } else {
-      Serial.print("DHT error: ");
-      Serial.println(dht.getStatusString());
-    }
-  }
+  if (millis() - lastSense >= LOOP_MS) {
+    lastSense = millis();
 
-  // 3. SOS button (stays active for SOS_HOLD_MS so it is easy to screenshot)
-  if (digitalRead(PIN_SOS) == LOW) sosUntil = millis() + SOS_HOLD_MS;
-  bool sos = millis() < sosUntil;
-
-  setOutputs(sos ? 2 : worstLevel);
-
-  // 5. OLED
-  if (oledOK) {
-    oled.clearDisplay();
-    oled.setCursor(0, 0);
-    oled.print("PIT NODE: "); oled.println(LEVEL_NAME[worstLevel]);
+    overall = LV_OK;
+    worst = &sensors[0];
     for (int i = 0; i < N; i++) {
-      oled.print(GAS_NAME[i]); oled.print(" idx: "); oled.print(idxNow[i], 2);
-      oled.print(" "); oled.println(LEVEL_NAME[lvl[i]]);
+      updateSensor(sensors[i]);
+      if (sensors[i].level > overall ||
+          (sensors[i].level == overall && sensors[i].idx > worst->idx)) {
+        overall = sensors[i].level;
+        worst = &sensors[i];
+      }
     }
-    oled.print("Temp: "); oled.print(tempC, 1); oled.println(" C");
-    oled.print("Hum:  "); oled.print(hum, 0);   oled.println(" %");
-    if (sos) oled.println("SOS PRESSED");
-    oled.display();
+
+    if (++printCnt >= PRINT_EVERY) {
+      printCnt = 0;
+      for (int i = 0; i < N; i++) {
+        Sensor &s = sensors[i];
+        Serial.printf("%s raw=%4.0f idx=%.2f %-10s | ", s.name, s.raw, s.idx, s.status);
+      }
+      if (isnan(temperature)) Serial.println("DHT: no data");
+      else Serial.printf("T=%.1fC H=%.0f%%\n", temperature, humidity);
+    }
   }
 
-  delay(100);
+  if (millis() - lastSend >= 1000) {              // send to the surface node every second
+    lastSend = millis();
+    sendGas((uint8_t)overall);
+  }
+
+  setOutputs(overall);
+  updateLcd(overall, worst);
+  delay(10);
 }
