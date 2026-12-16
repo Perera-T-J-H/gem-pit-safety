@@ -1,13 +1,4 @@
-// surface_node_s3.ino — ESP32-S3 (Board: ESP32S3 Dev Module, USB CDC On Boot: Enabled)
-// Receives ESP-NOW from the band (type 2) and the pit node (type 1),
-// connects to a Wi-Fi hotspot, and writes to Firebase in the dashboard's format:
-//   /workers/<BAND_ID>  and  /nodes/<NODE_ID>  and  /incidents (on status change)
-//
-// DEMO MODE: button on GPIO 4 (to GND) or serial key 't' toggles "worker in tunnel".
-// Depth sent to Firebase = real band depth + demo depth (ramps to DEMO_DEPTH_M).
-//
-// Firebase Realtime Database rules must allow writes without login (test mode):
-//   { "rules": { ".read": true, ".write": true } }
+// surface_node — ESP32-S3
 
 #include <WiFi.h>
 #include <esp_now.h>
