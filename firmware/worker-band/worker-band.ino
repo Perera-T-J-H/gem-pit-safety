@@ -1,7 +1,5 @@
-// BAND - ESP32-C3 Mini (Board: ESP32C3 Dev Module, USB CDC On Boot: Enabled)
-// ADXL345 + BMP280 + OLED on I2C (SDA 6, SCL 7), button on GPIO 1, buzzer on GPIO 3
-// Sends BandPacket by ESP-NOW broadcast, listens to pit node GasPacket broadcasts.
-// Band waits in ST_WAITING until pit node finishes warm-up (level != 255).
+// BAND - ESP32-C3 Mini
+
 #include <Wire.h>
 #include <WiFi.h>
 #include <esp_now.h>
