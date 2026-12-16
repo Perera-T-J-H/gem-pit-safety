@@ -1,8 +1,5 @@
-// PIT NODE - classic ESP32 (Board: ESP32 Dev Module)
-// 4 MQ sensors + DHT22 + 3 LEDs + buzzer + I2C LCD 16x2, sends data by ESP-NOW broadcast
-// MQ AO -> 10k -> junction -> 10k -> GND, junction to the GPIO
-// MQ-135 -> 34, MQ-4 -> 35, MQ-7 -> 32, MQ-2 -> 33 (all ADC1 pins)
-// DHT22 -> 4 | GREEN 5 | YELLOW 18 | RED 19 | BUZZER 23 | LCD SDA 21, SCL 22
+// PIT NODE - classic ESP32
+
 #include <esp_system.h>
 #include <Wire.h>
 #include <WiFi.h>
